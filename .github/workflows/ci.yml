@@ -1,0 +1,1251 @@
+name: CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target platform
+        required: true
+        default: linux
+        type: choice
+        options:
+          - linux
+          - windows
+          - macos
+      arch:
+        description: Target architecture
+        required: true
+        default: x86_64
+        type: choice
+        options:
+          - x86_64
+          - arm64
+      enable_licensing:
+        description: Enable lease verification
+        required: false
+        default: true
+        type: boolean
+
+permissions: {}
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  tc:
+    name: tc (${{ inputs.target }} ${{ inputs.arch }})
+    if: inputs.target != 'linux'
+    runs-on: ${{ inputs.target == 'windows' && 'windows-2025-vs2026' || 'macos-26' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Pack and encrypt toolchain
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+        run: |
+          python run.py tc --bundle data/bundle.enc --target "$TARGET" --arch "$ARCH" \
+            --out "enc/tc-${TARGET}-${ARCH}.enc" --diag "diag-${TARGET}-${ARCH}.enc"
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ inputs.target }}-${{ inputs.arch }}
+          path: diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          if-no-files-found: ignore
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: enc/tc-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: 1
+          compression-level: 0
+
+  s1:
+    name: s1 (${{ inputs.target }} ${{ inputs.arch }})
+    needs: tc
+    if: >-
+      !cancelled() && (needs.tc.result == 'success' || needs.tc.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      finished: ${{ steps.run.outputs.finished }}
+    steps:
+      - name: Start timer
+        run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        uses: AdityaGarg8/remove-unwanted-software@8831c82abf29b34eb2caac48d5f999ecfc0d8eef
+        with:
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          remove-cached-tools: "true"
+          remove-swapfile: "true"
+          verbose: "false"
+      - name: Setup /mnt and 10G swap
+        run: |
+          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
+          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
+          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get clean >/dev/null 2>&1 || true
+          sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
+            /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
+          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
+            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          swap=$(( avail - 26 ))
+          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -lt 4 ]; then
+            echo "::error::insufficient disk for swap (${avail}G free)"
+            exit 1
+          fi
+          sudo fallocate -l "${swap}G" /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Download toolchain
+        if: inputs.target != 'linux'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc
+      - name: Refresh toolchain artifact
+        if: inputs.target != 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc/
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - name: Decrypt bundle and prepare source
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
+          python3 run.py prep --stage s1 \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+      - name: Build and save encrypted cache
+        id: run
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py stage --stage s1 --first true \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+          mkdir -p /mnt/work/cache-out
+          tar -C /mnt/work/build/chromium/src/out -cf - . \
+            | zstd -1 -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
+              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+          rm -rf /mnt/work/build/chromium/src/out
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          if-no-files-found: ignore
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Upload stage cache
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          compression-level: 0
+          overwrite: true
+
+  s2:
+    name: s2 (${{ inputs.target }} ${{ inputs.arch }})
+    needs: s1
+    if: >-
+      !cancelled() && needs.s1.result == 'success' && needs.s1.outputs.finished != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      finished: ${{ steps.run.outputs.finished }}
+    steps:
+      - name: Start timer
+        run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        uses: AdityaGarg8/remove-unwanted-software@8831c82abf29b34eb2caac48d5f999ecfc0d8eef
+        with:
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          remove-cached-tools: "true"
+          remove-swapfile: "true"
+          verbose: "false"
+      - name: Setup /mnt and 10G swap
+        run: |
+          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
+          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
+          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get clean >/dev/null 2>&1 || true
+          sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
+            /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
+          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
+            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          swap=$(( avail - 26 ))
+          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -lt 4 ]; then
+            echo "::error::insufficient disk for swap (${avail}G free)"
+            exit 1
+          fi
+          sudo fallocate -l "${swap}G" /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Download toolchain
+        if: inputs.target != 'linux'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc
+      - name: Refresh toolchain artifact
+        if: inputs.target != 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc/
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - name: Decrypt bundle and prepare source
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
+          python3 run.py prep --stage s2 \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+      - name: Download stage cache
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-in
+      - name: Build and save encrypted cache
+        id: run
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py stage --stage s2 --first false \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+          mkdir -p /mnt/work/cache-out
+          tar -C /mnt/work/build/chromium/src/out -cf - . \
+            | zstd -1 -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
+              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+          rm -rf /mnt/work/build/chromium/src/out
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          if-no-files-found: ignore
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Upload stage cache
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          compression-level: 0
+          overwrite: true
+
+  s3:
+    name: s3 (${{ inputs.target }} ${{ inputs.arch }})
+    needs: s2
+    if: >-
+      !cancelled() && needs.s2.result == 'success' && needs.s2.outputs.finished != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      finished: ${{ steps.run.outputs.finished }}
+    steps:
+      - name: Start timer
+        run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        uses: AdityaGarg8/remove-unwanted-software@8831c82abf29b34eb2caac48d5f999ecfc0d8eef
+        with:
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          remove-cached-tools: "true"
+          remove-swapfile: "true"
+          verbose: "false"
+      - name: Setup /mnt and 10G swap
+        run: |
+          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
+          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
+          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get clean >/dev/null 2>&1 || true
+          sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
+            /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
+          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
+            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          swap=$(( avail - 26 ))
+          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -lt 4 ]; then
+            echo "::error::insufficient disk for swap (${avail}G free)"
+            exit 1
+          fi
+          sudo fallocate -l "${swap}G" /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Download toolchain
+        if: inputs.target != 'linux'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc
+      - name: Refresh toolchain artifact
+        if: inputs.target != 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc/
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - name: Decrypt bundle and prepare source
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
+          python3 run.py prep --stage s3 \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+      - name: Download stage cache
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-in
+      - name: Build and save encrypted cache
+        id: run
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py stage --stage s3 --first false \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+          mkdir -p /mnt/work/cache-out
+          tar -C /mnt/work/build/chromium/src/out -cf - . \
+            | zstd -1 -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
+              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+          rm -rf /mnt/work/build/chromium/src/out
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          if-no-files-found: ignore
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Upload stage cache
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          compression-level: 0
+          overwrite: true
+
+  s4:
+    name: s4 (${{ inputs.target }} ${{ inputs.arch }})
+    needs: s3
+    if: >-
+      !cancelled() && needs.s3.result == 'success' && needs.s3.outputs.finished != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      finished: ${{ steps.run.outputs.finished }}
+    steps:
+      - name: Start timer
+        run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        uses: AdityaGarg8/remove-unwanted-software@8831c82abf29b34eb2caac48d5f999ecfc0d8eef
+        with:
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          remove-cached-tools: "true"
+          remove-swapfile: "true"
+          verbose: "false"
+      - name: Setup /mnt and 10G swap
+        run: |
+          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
+          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
+          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get clean >/dev/null 2>&1 || true
+          sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
+            /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
+          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
+            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          swap=$(( avail - 26 ))
+          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -lt 4 ]; then
+            echo "::error::insufficient disk for swap (${avail}G free)"
+            exit 1
+          fi
+          sudo fallocate -l "${swap}G" /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Download toolchain
+        if: inputs.target != 'linux'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc
+      - name: Refresh toolchain artifact
+        if: inputs.target != 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc/
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - name: Decrypt bundle and prepare source
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
+          python3 run.py prep --stage s4 \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+      - name: Download stage cache
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-in
+      - name: Build and save encrypted cache
+        id: run
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py stage --stage s4 --first false \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+          mkdir -p /mnt/work/cache-out
+          tar -C /mnt/work/build/chromium/src/out -cf - . \
+            | zstd -1 -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
+              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+          rm -rf /mnt/work/build/chromium/src/out
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          if-no-files-found: ignore
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Upload stage cache
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          compression-level: 0
+          overwrite: true
+
+  s5:
+    name: s5 (${{ inputs.target }} ${{ inputs.arch }})
+    needs: s4
+    if: >-
+      !cancelled() && needs.s4.result == 'success' && needs.s4.outputs.finished != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      finished: ${{ steps.run.outputs.finished }}
+    steps:
+      - name: Start timer
+        run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        uses: AdityaGarg8/remove-unwanted-software@8831c82abf29b34eb2caac48d5f999ecfc0d8eef
+        with:
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          remove-cached-tools: "true"
+          remove-swapfile: "true"
+          verbose: "false"
+      - name: Setup /mnt and 10G swap
+        run: |
+          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
+          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
+          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get clean >/dev/null 2>&1 || true
+          sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
+            /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
+          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
+            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          swap=$(( avail - 26 ))
+          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -lt 4 ]; then
+            echo "::error::insufficient disk for swap (${avail}G free)"
+            exit 1
+          fi
+          sudo fallocate -l "${swap}G" /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Download toolchain
+        if: inputs.target != 'linux'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc
+      - name: Refresh toolchain artifact
+        if: inputs.target != 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc/
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - name: Decrypt bundle and prepare source
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
+          python3 run.py prep --stage s5 \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+      - name: Download stage cache
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-in
+      - name: Build and save encrypted cache
+        id: run
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py stage --stage s5 --first false \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+          mkdir -p /mnt/work/cache-out
+          tar -C /mnt/work/build/chromium/src/out -cf - . \
+            | zstd -1 -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
+              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+          rm -rf /mnt/work/build/chromium/src/out
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          if-no-files-found: ignore
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Upload stage cache
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          compression-level: 0
+          overwrite: true
+
+  s6:
+    name: s6 (${{ inputs.target }} ${{ inputs.arch }})
+    needs: s5
+    if: >-
+      !cancelled() && needs.s5.result == 'success' && needs.s5.outputs.finished != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      finished: ${{ steps.run.outputs.finished }}
+    steps:
+      - name: Start timer
+        run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        uses: AdityaGarg8/remove-unwanted-software@8831c82abf29b34eb2caac48d5f999ecfc0d8eef
+        with:
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          remove-cached-tools: "true"
+          remove-swapfile: "true"
+          verbose: "false"
+      - name: Setup /mnt and 10G swap
+        run: |
+          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
+          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
+          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get clean >/dev/null 2>&1 || true
+          sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
+            /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
+          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
+            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          swap=$(( avail - 26 ))
+          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -lt 4 ]; then
+            echo "::error::insufficient disk for swap (${avail}G free)"
+            exit 1
+          fi
+          sudo fallocate -l "${swap}G" /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Download toolchain
+        if: inputs.target != 'linux'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc
+      - name: Refresh toolchain artifact
+        if: inputs.target != 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc/
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - name: Decrypt bundle and prepare source
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
+          python3 run.py prep --stage s6 \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+      - name: Download stage cache
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-in
+      - name: Build and save encrypted cache
+        id: run
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py stage --stage s6 --first false \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+          mkdir -p /mnt/work/cache-out
+          tar -C /mnt/work/build/chromium/src/out -cf - . \
+            | zstd -1 -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
+              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+          rm -rf /mnt/work/build/chromium/src/out
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          if-no-files-found: ignore
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Upload stage cache
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          compression-level: 0
+          overwrite: true
+
+  s7:
+    name: s7 (${{ inputs.target }} ${{ inputs.arch }})
+    needs: s6
+    if: >-
+      !cancelled() && needs.s6.result == 'success' && needs.s6.outputs.finished != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      finished: ${{ steps.run.outputs.finished }}
+    steps:
+      - name: Start timer
+        run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        uses: AdityaGarg8/remove-unwanted-software@8831c82abf29b34eb2caac48d5f999ecfc0d8eef
+        with:
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          remove-cached-tools: "true"
+          remove-swapfile: "true"
+          verbose: "false"
+      - name: Setup /mnt and 10G swap
+        run: |
+          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
+          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
+          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get clean >/dev/null 2>&1 || true
+          sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
+            /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
+          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
+            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          swap=$(( avail - 26 ))
+          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -lt 4 ]; then
+            echo "::error::insufficient disk for swap (${avail}G free)"
+            exit 1
+          fi
+          sudo fallocate -l "${swap}G" /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Download toolchain
+        if: inputs.target != 'linux'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc
+      - name: Refresh toolchain artifact
+        if: inputs.target != 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc/
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - name: Decrypt bundle and prepare source
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
+          python3 run.py prep --stage s7 \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+      - name: Download stage cache
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-in
+      - name: Build and save encrypted cache
+        id: run
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py stage --stage s7 --first false \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+          mkdir -p /mnt/work/cache-out
+          tar -C /mnt/work/build/chromium/src/out -cf - . \
+            | zstd -1 -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
+              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+          rm -rf /mnt/work/build/chromium/src/out
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          if-no-files-found: ignore
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Upload stage cache
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          compression-level: 0
+          overwrite: true
+
+  s8:
+    name: s8 (${{ inputs.target }} ${{ inputs.arch }})
+    needs: s7
+    if: >-
+      !cancelled() && needs.s7.result == 'success' && needs.s7.outputs.finished != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      finished: ${{ steps.run.outputs.finished }}
+    steps:
+      - name: Start timer
+        run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        uses: AdityaGarg8/remove-unwanted-software@8831c82abf29b34eb2caac48d5f999ecfc0d8eef
+        with:
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          remove-cached-tools: "true"
+          remove-swapfile: "true"
+          verbose: "false"
+      - name: Setup /mnt and 10G swap
+        run: |
+          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
+          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
+          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get clean >/dev/null 2>&1 || true
+          sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
+            /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
+          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
+            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          swap=$(( avail - 26 ))
+          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -lt 4 ]; then
+            echo "::error::insufficient disk for swap (${avail}G free)"
+            exit 1
+          fi
+          sudo fallocate -l "${swap}G" /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Download toolchain
+        if: inputs.target != 'linux'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc
+      - name: Refresh toolchain artifact
+        if: inputs.target != 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tc-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/tc-enc/
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - name: Decrypt bundle and prepare source
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
+          python3 run.py prep --stage s8 \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+      - name: Download stage cache
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-in
+      - name: Build and save encrypted cache
+        id: run
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          python3 run.py stage --stage s8 --first false \
+            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --work /mnt/work --log /mnt/work/build.log \
+            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+          mkdir -p /mnt/work/cache-out
+          tar -C /mnt/work/build/chromium/src/out -cf - . \
+            | zstd -1 -T0 \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
+              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+          rm -rf /mnt/work/build/chromium/src/out
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          if-no-files-found: ignore
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - name: Upload stage cache
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          compression-level: 0
+          overwrite: true
+
+  pkg:
+    name: pkg (${{ inputs.target }} ${{ inputs.arch }})
+    needs: [s1, s2, s3, s4, s5, s6, s7, s8]
+    if: >-
+      !cancelled() &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      (needs.s8.result == 'success' || needs.s1.outputs.finished == 'true' || needs.s2.outputs.finished == 'true' || needs.s3.outputs.finished == 'true' || needs.s4.outputs.finished == 'true' || needs.s5.outputs.finished == 'true' || needs.s6.outputs.finished == 'true' || needs.s7.outputs.finished == 'true' || needs.s8.outputs.finished == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Verify build completion
+        if: >-
+          !(needs.s1.outputs.finished == 'true' || needs.s2.outputs.finished == 'true' || needs.s3.outputs.finished == 'true' || needs.s4.outputs.finished == 'true' || needs.s5.outputs.finished == 'true' || needs.s6.outputs.finished == 'true' || needs.s7.outputs.finished == 'true' || needs.s8.outputs.finished == 'true')
+        run: |
+          echo "::error::build remained unfinished after s8"
+          exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        uses: AdityaGarg8/remove-unwanted-software@8831c82abf29b34eb2caac48d5f999ecfc0d8eef
+        with:
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          remove-cached-tools: "true"
+          remove-swapfile: "true"
+          verbose: "false"
+      - name: Setup /mnt and packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd zip llvm openssl curl >/dev/null 2>&1
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install rcodesign
+        if: inputs.target == 'macos'
+        run: |
+          version="0.29.0"
+          tarball="apple-codesign-${version}-x86_64-unknown-linux-musl.tar.gz"
+          expected_sha="dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002"
+          url="https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/${version}/${tarball}"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/$tarball" "$url"
+          echo "${expected_sha}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$tarball"
+          install -Dm755 "$RUNNER_TEMP/apple-codesign-${version}-x86_64-unknown-linux-musl/rcodesign" \
+            "$RUNNER_TEMP/rcodesign-bin/rcodesign"
+          rm -f "$RUNNER_TEMP/$tarball"
+          echo "$RUNNER_TEMP/rcodesign-bin" >> "$GITHUB_PATH"
+      - name: Download finished cache
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-in
+      - name: Restore, package, strip, sign, and encrypt
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          TARGET: ${{ inputs.target }}
+          ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
+          mkdir -p /mnt/work/build/chromium/src/out
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
+            -in "/mnt/work/cache-in/cache-${TARGET}-${ARCH}.enc" \
+            | zstd -dc -T0 \
+            | tar -C /mnt/work/build/chromium/src/out -xf -
+          rm -rf /mnt/work/cache-in
+          python3 run.py pkg --target "$TARGET" --arch "$ARCH" --work /mnt/work \
+            --out "/mnt/work/outbin/outbin-${TARGET}-${ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          if-no-files-found: ignore
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: 3
+          compression-level: 0
