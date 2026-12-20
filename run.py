@@ -282,6 +282,11 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg.add_argument("--log", default="/mnt/work/build.log", type=Path)
     p_pkg.add_argument("--diag", required=True, type=Path)
 
+    p_prn = sub.add_parser("prune")
+    p_prn.add_argument("--bundle", default="data/bundle.enc", type=Path)
+    p_prn.add_argument("--work", default="/mnt/work", type=Path)
+    p_prn.add_argument("--log", default="/mnt/work/build.log", type=Path)
+
     ns = ap.parse_args(argv)
     key = _require_key()
 
@@ -411,6 +416,23 @@ def main(argv: list[str] | None = None) -> int:
             step="pkg",
             log_path=ns.log,
             diag_path=ns.diag,
+            key=key,
+        )
+
+    if ns.cmd == "prune":
+        entry = ns.work / "repo" / "_vault_runner.py"
+        if not entry.is_file():
+            unpack_bundle(ns.bundle, ns.work / "repo", key)
+        return run_silent_with_heartbeat(
+            [
+                sys.executable,
+                str(entry),
+                "prune",
+                "--current-complete",
+            ],
+            step="prune",
+            log_path=ns.log,
+            diag_path=None,
             key=key,
         )
 

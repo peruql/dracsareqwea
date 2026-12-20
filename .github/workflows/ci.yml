@@ -49,11 +49,11 @@ jobs:
         shell: bash
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
         run: |
-          python run.py tc --bundle data/bundle.enc --target "$TARGET" --arch "$ARCH" \
-            --out "enc/tc-${TARGET}-${ARCH}.enc" --diag "diag-${TARGET}-${ARCH}.enc"
+          python run.py tc --bundle data/bundle.enc --target "$V_OS" --arch "$V_ARCH" \
+            --out "enc/tc-${V_OS}-${V_ARCH}.enc" --diag "diag-${V_OS}-${V_ARCH}.enc"
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -80,7 +80,7 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
-      actions: read
+      actions: write
     outputs:
       finished: ${{ steps.run.outputs.finished }}
     steps:
@@ -152,16 +152,16 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s1 \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
       - name: Build and save encrypted cache
         id: run
         shell: bash
@@ -169,20 +169,20 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           GITHUB_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py stage --stage s1 --first true \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
           rm -rf /mnt/work/build/chromium/src/out
       - name: Upload diagnostics
         if: failure()
@@ -199,7 +199,7 @@ jobs:
         with:
           name: cache-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
-          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
 
@@ -283,16 +283,16 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s2 \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -305,20 +305,20 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           GITHUB_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py stage --stage s2 --first false \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
           rm -rf /mnt/work/build/chromium/src/out
       - name: Upload diagnostics
         if: failure()
@@ -335,7 +335,7 @@ jobs:
         with:
           name: cache-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
-          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
 
@@ -419,16 +419,16 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s3 \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -441,20 +441,20 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           GITHUB_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py stage --stage s3 --first false \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
           rm -rf /mnt/work/build/chromium/src/out
       - name: Upload diagnostics
         if: failure()
@@ -471,7 +471,7 @@ jobs:
         with:
           name: cache-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
-          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
 
@@ -555,16 +555,16 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s4 \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -577,20 +577,20 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           GITHUB_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py stage --stage s4 --first false \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
           rm -rf /mnt/work/build/chromium/src/out
       - name: Upload diagnostics
         if: failure()
@@ -607,7 +607,7 @@ jobs:
         with:
           name: cache-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
-          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
 
@@ -691,16 +691,16 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s5 \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -713,20 +713,20 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           GITHUB_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py stage --stage s5 --first false \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
           rm -rf /mnt/work/build/chromium/src/out
       - name: Upload diagnostics
         if: failure()
@@ -743,7 +743,7 @@ jobs:
         with:
           name: cache-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
-          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
 
@@ -827,16 +827,16 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s6 \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -849,20 +849,20 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           GITHUB_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py stage --stage s6 --first false \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
           rm -rf /mnt/work/build/chromium/src/out
       - name: Upload diagnostics
         if: failure()
@@ -879,7 +879,7 @@ jobs:
         with:
           name: cache-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
-          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
 
@@ -963,16 +963,16 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s7 \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -985,20 +985,20 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           GITHUB_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py stage --stage s7 --first false \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
           rm -rf /mnt/work/build/chromium/src/out
       - name: Upload diagnostics
         if: failure()
@@ -1015,7 +1015,7 @@ jobs:
         with:
           name: cache-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
-          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
 
@@ -1099,16 +1099,16 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s8 \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -1121,20 +1121,20 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           GITHUB_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
-          ENABLE_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
         run: |
           set -euo pipefail
           python3 run.py stage --stage s8 --first false \
-            --target "$TARGET" --arch "$ARCH" --enable-licensing "$ENABLE_LIC" \
+            --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${TARGET}-${ARCH}.enc"
+              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
           rm -rf /mnt/work/build/chromium/src/out
       - name: Upload diagnostics
         if: failure()
@@ -1151,7 +1151,7 @@ jobs:
         with:
           name: cache-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
-          retention-days: ${{ steps.run.outputs.finished == 'true' && 7 || 1 }}
+          retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
 
@@ -1167,6 +1167,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      actions: write
     steps:
       - name: Verify build completion
         if: >-
@@ -1219,20 +1220,20 @@ jobs:
         shell: bash
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
-          TARGET: ${{ inputs.target }}
-          ARCH: ${{ inputs.arch }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
         run: |
           set -euo pipefail
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           mkdir -p /mnt/work/build/chromium/src/out
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-            -in "/mnt/work/cache-in/cache-${TARGET}-${ARCH}.enc" \
+            -in "/mnt/work/cache-in/cache-${V_OS}-${V_ARCH}.enc" \
             | zstd -dc -T0 \
             | tar -C /mnt/work/build/chromium/src/out -xf -
           rm -rf /mnt/work/cache-in
-          python3 run.py pkg --target "$TARGET" --arch "$ARCH" --work /mnt/work \
-            --out "/mnt/work/outbin/outbin-${TARGET}-${ARCH}.enc" \
-            --log /mnt/work/build.log --diag "/mnt/work/diag-${TARGET}-${ARCH}.enc"
+          python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
+            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -1249,3 +1250,10 @@ jobs:
           path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: 3
           compression-level: 0
+          overwrite: true
+      - name: Prune superseded artifacts
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 run.py prune --work /mnt/work --log /mnt/work/build.log
