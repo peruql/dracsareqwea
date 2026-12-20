@@ -79,10 +79,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
-      contents: read
+      contents: write
       actions: write
     outputs:
       finished: ${{ steps.run.outputs.finished }}
+      packaged: ${{ steps.inpkg.outputs.packaged }}
     steps:
       - name: Start timer
         run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -152,6 +153,7 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
@@ -183,7 +185,11 @@ jobs:
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
               -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
-          rm -rf /mnt/work/build/chromium/src/out
+          if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
+            rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
+          else
+            rm -rf /mnt/work/build/chromium/src/out
+          fi
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -202,6 +208,38 @@ jobs:
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
+      - name: Package output inline
+        id: inpkg
+        if: steps.run.outputs.finished == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          rm -rf /mnt/work/cache-out
+          python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
+            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+          echo "packaged=true" >> "$GITHUB_OUTPUT"
+      - name: Upload packaged output
+        if: steps.inpkg.outputs.packaged == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+      - name: Prune superseded artifacts
+        if: steps.inpkg.outputs.packaged == 'true'
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 run.py prune --work /mnt/work --log /mnt/work/build.log
 
   s2:
     name: s2 (${{ inputs.target }} ${{ inputs.arch }})
@@ -212,8 +250,10 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+      actions: write
     outputs:
       finished: ${{ steps.run.outputs.finished }}
+      packaged: ${{ steps.inpkg.outputs.packaged }}
     steps:
       - name: Start timer
         run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -283,6 +323,7 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
@@ -319,7 +360,11 @@ jobs:
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
               -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
-          rm -rf /mnt/work/build/chromium/src/out
+          if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
+            rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
+          else
+            rm -rf /mnt/work/build/chromium/src/out
+          fi
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -338,6 +383,38 @@ jobs:
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
+      - name: Package output inline
+        id: inpkg
+        if: steps.run.outputs.finished == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          rm -rf /mnt/work/cache-out
+          python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
+            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+          echo "packaged=true" >> "$GITHUB_OUTPUT"
+      - name: Upload packaged output
+        if: steps.inpkg.outputs.packaged == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+      - name: Prune superseded artifacts
+        if: steps.inpkg.outputs.packaged == 'true'
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 run.py prune --work /mnt/work --log /mnt/work/build.log
 
   s3:
     name: s3 (${{ inputs.target }} ${{ inputs.arch }})
@@ -348,8 +425,10 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+      actions: write
     outputs:
       finished: ${{ steps.run.outputs.finished }}
+      packaged: ${{ steps.inpkg.outputs.packaged }}
     steps:
       - name: Start timer
         run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -419,6 +498,7 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
@@ -455,7 +535,11 @@ jobs:
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
               -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
-          rm -rf /mnt/work/build/chromium/src/out
+          if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
+            rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
+          else
+            rm -rf /mnt/work/build/chromium/src/out
+          fi
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -474,6 +558,38 @@ jobs:
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
+      - name: Package output inline
+        id: inpkg
+        if: steps.run.outputs.finished == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          rm -rf /mnt/work/cache-out
+          python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
+            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+          echo "packaged=true" >> "$GITHUB_OUTPUT"
+      - name: Upload packaged output
+        if: steps.inpkg.outputs.packaged == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+      - name: Prune superseded artifacts
+        if: steps.inpkg.outputs.packaged == 'true'
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 run.py prune --work /mnt/work --log /mnt/work/build.log
 
   s4:
     name: s4 (${{ inputs.target }} ${{ inputs.arch }})
@@ -484,8 +600,10 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+      actions: write
     outputs:
       finished: ${{ steps.run.outputs.finished }}
+      packaged: ${{ steps.inpkg.outputs.packaged }}
     steps:
       - name: Start timer
         run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -555,6 +673,7 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
@@ -591,7 +710,11 @@ jobs:
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
               -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
-          rm -rf /mnt/work/build/chromium/src/out
+          if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
+            rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
+          else
+            rm -rf /mnt/work/build/chromium/src/out
+          fi
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -610,6 +733,38 @@ jobs:
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
+      - name: Package output inline
+        id: inpkg
+        if: steps.run.outputs.finished == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          rm -rf /mnt/work/cache-out
+          python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
+            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+          echo "packaged=true" >> "$GITHUB_OUTPUT"
+      - name: Upload packaged output
+        if: steps.inpkg.outputs.packaged == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+      - name: Prune superseded artifacts
+        if: steps.inpkg.outputs.packaged == 'true'
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 run.py prune --work /mnt/work --log /mnt/work/build.log
 
   s5:
     name: s5 (${{ inputs.target }} ${{ inputs.arch }})
@@ -620,8 +775,10 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+      actions: write
     outputs:
       finished: ${{ steps.run.outputs.finished }}
+      packaged: ${{ steps.inpkg.outputs.packaged }}
     steps:
       - name: Start timer
         run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -691,6 +848,7 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
@@ -727,7 +885,11 @@ jobs:
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
               -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
-          rm -rf /mnt/work/build/chromium/src/out
+          if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
+            rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
+          else
+            rm -rf /mnt/work/build/chromium/src/out
+          fi
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -746,6 +908,38 @@ jobs:
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
+      - name: Package output inline
+        id: inpkg
+        if: steps.run.outputs.finished == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          rm -rf /mnt/work/cache-out
+          python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
+            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+          echo "packaged=true" >> "$GITHUB_OUTPUT"
+      - name: Upload packaged output
+        if: steps.inpkg.outputs.packaged == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+      - name: Prune superseded artifacts
+        if: steps.inpkg.outputs.packaged == 'true'
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 run.py prune --work /mnt/work --log /mnt/work/build.log
 
   s6:
     name: s6 (${{ inputs.target }} ${{ inputs.arch }})
@@ -756,8 +950,10 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+      actions: write
     outputs:
       finished: ${{ steps.run.outputs.finished }}
+      packaged: ${{ steps.inpkg.outputs.packaged }}
     steps:
       - name: Start timer
         run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -827,6 +1023,7 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
@@ -863,7 +1060,11 @@ jobs:
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
               -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
-          rm -rf /mnt/work/build/chromium/src/out
+          if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
+            rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
+          else
+            rm -rf /mnt/work/build/chromium/src/out
+          fi
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -882,6 +1083,38 @@ jobs:
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
+      - name: Package output inline
+        id: inpkg
+        if: steps.run.outputs.finished == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          rm -rf /mnt/work/cache-out
+          python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
+            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+          echo "packaged=true" >> "$GITHUB_OUTPUT"
+      - name: Upload packaged output
+        if: steps.inpkg.outputs.packaged == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+      - name: Prune superseded artifacts
+        if: steps.inpkg.outputs.packaged == 'true'
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 run.py prune --work /mnt/work --log /mnt/work/build.log
 
   s7:
     name: s7 (${{ inputs.target }} ${{ inputs.arch }})
@@ -892,8 +1125,10 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+      actions: write
     outputs:
       finished: ${{ steps.run.outputs.finished }}
+      packaged: ${{ steps.inpkg.outputs.packaged }}
     steps:
       - name: Start timer
         run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -963,6 +1198,7 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
@@ -999,7 +1235,11 @@ jobs:
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
               -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
-          rm -rf /mnt/work/build/chromium/src/out
+          if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
+            rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
+          else
+            rm -rf /mnt/work/build/chromium/src/out
+          fi
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -1018,6 +1258,38 @@ jobs:
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
+      - name: Package output inline
+        id: inpkg
+        if: steps.run.outputs.finished == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          rm -rf /mnt/work/cache-out
+          python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
+            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+          echo "packaged=true" >> "$GITHUB_OUTPUT"
+      - name: Upload packaged output
+        if: steps.inpkg.outputs.packaged == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+      - name: Prune superseded artifacts
+        if: steps.inpkg.outputs.packaged == 'true'
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 run.py prune --work /mnt/work --log /mnt/work/build.log
 
   s8:
     name: s8 (${{ inputs.target }} ${{ inputs.arch }})
@@ -1028,8 +1300,10 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+      actions: write
     outputs:
       finished: ${{ steps.run.outputs.finished }}
+      packaged: ${{ steps.inpkg.outputs.packaged }}
     steps:
       - name: Start timer
         run: echo "STAGE_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -1099,6 +1373,7 @@ jobs:
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
+          GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
@@ -1135,7 +1410,11 @@ jobs:
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
               -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
-          rm -rf /mnt/work/build/chromium/src/out
+          if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
+            rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
+          else
+            rm -rf /mnt/work/build/chromium/src/out
+          fi
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -1154,6 +1433,38 @@ jobs:
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
+      - name: Package output inline
+        id: inpkg
+        if: steps.run.outputs.finished == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          rm -rf /mnt/work/cache-out
+          python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
+            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+          echo "packaged=true" >> "$GITHUB_OUTPUT"
+      - name: Upload packaged output
+        if: steps.inpkg.outputs.packaged == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+      - name: Prune superseded artifacts
+        if: steps.inpkg.outputs.packaged == 'true'
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 run.py prune --work /mnt/work --log /mnt/work/build.log
 
   pkg:
     name: pkg (${{ inputs.target }} ${{ inputs.arch }})
@@ -1162,6 +1473,7 @@ jobs:
       !cancelled() &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled') &&
+      !(needs.s1.outputs.packaged == 'true' || needs.s2.outputs.packaged == 'true' || needs.s3.outputs.packaged == 'true' || needs.s4.outputs.packaged == 'true' || needs.s5.outputs.packaged == 'true' || needs.s6.outputs.packaged == 'true' || needs.s7.outputs.packaged == 'true' || needs.s8.outputs.packaged == 'true') &&
       (needs.s8.result == 'success' || needs.s1.outputs.finished == 'true' || needs.s2.outputs.finished == 'true' || needs.s3.outputs.finished == 'true' || needs.s4.outputs.finished == 'true' || needs.s5.outputs.finished == 'true' || needs.s6.outputs.finished == 'true' || needs.s7.outputs.finished == 'true' || needs.s8.outputs.finished == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
