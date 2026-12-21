@@ -25,6 +25,11 @@ on:
         required: false
         default: true
         type: boolean
+      fast_link:
+        description: Disable LTO for faster links
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -37,7 +42,10 @@ jobs:
     if: inputs.target != 'linux'
     runs-on: ${{ inputs.target == 'windows' && 'windows-2025-vs2026' || 'macos-26' }}
     permissions:
-      contents: read
+      contents: write
+      actions: read
+    outputs:
+      tc_key: ${{ steps.pack.outputs.tc_key }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -46,30 +54,29 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Pack and encrypt toolchain
+        id: pack
         shell: bash
         env:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
+          DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then DIAG_PFX="diag-fast"; fi
           python run.py tc --bundle data/bundle.enc --target "$V_OS" --arch "$V_ARCH" \
-            --out "enc/tc-${V_OS}-${V_ARCH}.enc" --diag "diag-${V_OS}-${V_ARCH}.enc"
+            --diag "${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-${{ inputs.target }}-${{ inputs.arch }}
-          path: diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           if-no-files-found: ignore
           retention-days: 2
           compression-level: 0
           overwrite: true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: enc/tc-${{ inputs.target }}-${{ inputs.arch }}.enc
-          retention-days: 1
-          compression-level: 0
 
   s1:
     name: s1 (${{ inputs.target }} ${{ inputs.arch }})
@@ -101,27 +108,31 @@ jobs:
           remove-cached-tools: "true"
           remove-swapfile: "true"
           verbose: "false"
-      - name: Setup /mnt and 10G swap
+      - name: Setup /mnt and swap
+        env:
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          SWAP_CAP: ${{ inputs.fast_link && 4 || 10 }}
         run: |
-          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
-          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
-          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get remove -y --purge '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' \
+            azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri >/dev/null 2>&1 || true
           sudo apt-get clean >/dev/null 2>&1 || true
           sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
             /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
             /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          pkgs="zstd fuse libfuse2t64 openssl curl zip"
+          if [ "$V_OS" = "linux" ] && [ "$V_ARCH" = "x86_64" ]; then
+            pkgs="$pkgs libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+              libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 libxext6 libxcb1 libdbus-1-3 libexpat1 \
+              libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libasound2t64 libatspi2.0-0t64 libglib2.0-0t64"
+          fi
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
-            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
-          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
-            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
-            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
-          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
-            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq --no-install-recommends $pkgs >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq --no-install-recommends ${pkgs/libfuse2t64/libfuse2} >/dev/null 2>&1
           sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
           avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
           swap=$(( avail - 26 ))
-          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -gt "$SWAP_CAP" ]; then swap="$SWAP_CAP"; fi
           if [ "$swap" -lt 4 ]; then
             echo "::error::insufficient disk for swap (${avail}G free)"
             exit 1
@@ -133,21 +144,6 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Download toolchain
-        if: inputs.target != 'linux'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc
-      - name: Refresh toolchain artifact
-        if: inputs.target != 'linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc/
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
       - name: Decrypt bundle and prepare source
         shell: bash
         env:
@@ -157,13 +153,18 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
+          DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then DIAG_PFX="diag-fast"; fi
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s1 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Build and save encrypted cache
         id: run
         shell: bash
@@ -174,17 +175,21 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          CACHE_PFX="cache"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s1 --first true \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
+              -out "/mnt/work/cache-out/${CACHE_PFX}-${V_OS}-${V_ARCH}.enc"
           if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
             rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
           else
@@ -194,8 +199,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           if-no-files-found: ignore
           retention-days: 2
           compression-level: 0
@@ -203,8 +208,8 @@ jobs:
       - name: Upload stage cache
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
@@ -217,19 +222,28 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
           rm -rf /mnt/work/cache-out
+          OUT_PFX="outbin"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then OUT_PFX="outbin-fast"; DIAG_PFX="diag-fast"; fi
+          free_gb=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          echo "[hb] step=inpkg free_gb=${free_gb}"
+          if [ "${free_gb:-0}" -lt 14 ]; then
+            echo "[err] step=inpkg insufficient_free_gb=${free_gb}"
+            exit 1
+          fi
           python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
-            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
-            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --out "/mnt/work/outbin/${OUT_PFX}-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           echo "packaged=true" >> "$GITHUB_OUTPUT"
       - name: Upload packaged output
         if: steps.inpkg.outputs.packaged == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: 3
           compression-level: 0
           overwrite: true
@@ -243,7 +257,7 @@ jobs:
 
   s2:
     name: s2 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: s1
+    needs: [tc, s1]
     if: >-
       !cancelled() && needs.s1.result == 'success' && needs.s1.outputs.finished != 'true'
     runs-on: ubuntu-24.04
@@ -271,27 +285,31 @@ jobs:
           remove-cached-tools: "true"
           remove-swapfile: "true"
           verbose: "false"
-      - name: Setup /mnt and 10G swap
+      - name: Setup /mnt and swap
+        env:
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          SWAP_CAP: ${{ inputs.fast_link && 4 || 10 }}
         run: |
-          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
-          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
-          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get remove -y --purge '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' \
+            azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri >/dev/null 2>&1 || true
           sudo apt-get clean >/dev/null 2>&1 || true
           sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
             /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
             /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          pkgs="zstd fuse libfuse2t64 openssl curl zip"
+          if [ "$V_OS" = "linux" ] && [ "$V_ARCH" = "x86_64" ]; then
+            pkgs="$pkgs libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+              libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 libxext6 libxcb1 libdbus-1-3 libexpat1 \
+              libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libasound2t64 libatspi2.0-0t64 libglib2.0-0t64"
+          fi
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
-            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
-          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
-            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
-            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
-          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
-            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq --no-install-recommends $pkgs >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq --no-install-recommends ${pkgs/libfuse2t64/libfuse2} >/dev/null 2>&1
           sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
           avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
           swap=$(( avail - 26 ))
-          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -gt "$SWAP_CAP" ]; then swap="$SWAP_CAP"; fi
           if [ "$swap" -lt 4 ]; then
             echo "::error::insufficient disk for swap (${avail}G free)"
             exit 1
@@ -303,21 +321,6 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Download toolchain
-        if: inputs.target != 'linux'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc
-      - name: Refresh toolchain artifact
-        if: inputs.target != 'linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc/
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
       - name: Decrypt bundle and prepare source
         shell: bash
         env:
@@ -327,17 +330,22 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
+          DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then DIAG_PFX="diag-fast"; fi
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s2 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-in
       - name: Build and save encrypted cache
         id: run
@@ -349,17 +357,21 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          CACHE_PFX="cache"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s2 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
+              -out "/mnt/work/cache-out/${CACHE_PFX}-${V_OS}-${V_ARCH}.enc"
           if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
             rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
           else
@@ -369,8 +381,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           if-no-files-found: ignore
           retention-days: 2
           compression-level: 0
@@ -378,8 +390,8 @@ jobs:
       - name: Upload stage cache
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
@@ -392,19 +404,28 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
           rm -rf /mnt/work/cache-out
+          OUT_PFX="outbin"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then OUT_PFX="outbin-fast"; DIAG_PFX="diag-fast"; fi
+          free_gb=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          echo "[hb] step=inpkg free_gb=${free_gb}"
+          if [ "${free_gb:-0}" -lt 14 ]; then
+            echo "[err] step=inpkg insufficient_free_gb=${free_gb}"
+            exit 1
+          fi
           python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
-            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
-            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --out "/mnt/work/outbin/${OUT_PFX}-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           echo "packaged=true" >> "$GITHUB_OUTPUT"
       - name: Upload packaged output
         if: steps.inpkg.outputs.packaged == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: 3
           compression-level: 0
           overwrite: true
@@ -418,7 +439,7 @@ jobs:
 
   s3:
     name: s3 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: s2
+    needs: [tc, s2]
     if: >-
       !cancelled() && needs.s2.result == 'success' && needs.s2.outputs.finished != 'true'
     runs-on: ubuntu-24.04
@@ -446,27 +467,31 @@ jobs:
           remove-cached-tools: "true"
           remove-swapfile: "true"
           verbose: "false"
-      - name: Setup /mnt and 10G swap
+      - name: Setup /mnt and swap
+        env:
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          SWAP_CAP: ${{ inputs.fast_link && 4 || 10 }}
         run: |
-          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
-          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
-          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get remove -y --purge '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' \
+            azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri >/dev/null 2>&1 || true
           sudo apt-get clean >/dev/null 2>&1 || true
           sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
             /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
             /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          pkgs="zstd fuse libfuse2t64 openssl curl zip"
+          if [ "$V_OS" = "linux" ] && [ "$V_ARCH" = "x86_64" ]; then
+            pkgs="$pkgs libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+              libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 libxext6 libxcb1 libdbus-1-3 libexpat1 \
+              libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libasound2t64 libatspi2.0-0t64 libglib2.0-0t64"
+          fi
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
-            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
-          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
-            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
-            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
-          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
-            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq --no-install-recommends $pkgs >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq --no-install-recommends ${pkgs/libfuse2t64/libfuse2} >/dev/null 2>&1
           sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
           avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
           swap=$(( avail - 26 ))
-          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -gt "$SWAP_CAP" ]; then swap="$SWAP_CAP"; fi
           if [ "$swap" -lt 4 ]; then
             echo "::error::insufficient disk for swap (${avail}G free)"
             exit 1
@@ -478,21 +503,6 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Download toolchain
-        if: inputs.target != 'linux'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc
-      - name: Refresh toolchain artifact
-        if: inputs.target != 'linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc/
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
       - name: Decrypt bundle and prepare source
         shell: bash
         env:
@@ -502,17 +512,22 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
+          DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then DIAG_PFX="diag-fast"; fi
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s3 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-in
       - name: Build and save encrypted cache
         id: run
@@ -524,17 +539,21 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          CACHE_PFX="cache"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s3 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
+              -out "/mnt/work/cache-out/${CACHE_PFX}-${V_OS}-${V_ARCH}.enc"
           if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
             rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
           else
@@ -544,8 +563,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           if-no-files-found: ignore
           retention-days: 2
           compression-level: 0
@@ -553,8 +572,8 @@ jobs:
       - name: Upload stage cache
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
@@ -567,19 +586,28 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
           rm -rf /mnt/work/cache-out
+          OUT_PFX="outbin"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then OUT_PFX="outbin-fast"; DIAG_PFX="diag-fast"; fi
+          free_gb=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          echo "[hb] step=inpkg free_gb=${free_gb}"
+          if [ "${free_gb:-0}" -lt 14 ]; then
+            echo "[err] step=inpkg insufficient_free_gb=${free_gb}"
+            exit 1
+          fi
           python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
-            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
-            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --out "/mnt/work/outbin/${OUT_PFX}-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           echo "packaged=true" >> "$GITHUB_OUTPUT"
       - name: Upload packaged output
         if: steps.inpkg.outputs.packaged == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: 3
           compression-level: 0
           overwrite: true
@@ -593,7 +621,7 @@ jobs:
 
   s4:
     name: s4 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: s3
+    needs: [tc, s3]
     if: >-
       !cancelled() && needs.s3.result == 'success' && needs.s3.outputs.finished != 'true'
     runs-on: ubuntu-24.04
@@ -621,27 +649,31 @@ jobs:
           remove-cached-tools: "true"
           remove-swapfile: "true"
           verbose: "false"
-      - name: Setup /mnt and 10G swap
+      - name: Setup /mnt and swap
+        env:
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          SWAP_CAP: ${{ inputs.fast_link && 4 || 10 }}
         run: |
-          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
-          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
-          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get remove -y --purge '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' \
+            azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri >/dev/null 2>&1 || true
           sudo apt-get clean >/dev/null 2>&1 || true
           sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
             /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
             /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          pkgs="zstd fuse libfuse2t64 openssl curl zip"
+          if [ "$V_OS" = "linux" ] && [ "$V_ARCH" = "x86_64" ]; then
+            pkgs="$pkgs libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+              libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 libxext6 libxcb1 libdbus-1-3 libexpat1 \
+              libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libasound2t64 libatspi2.0-0t64 libglib2.0-0t64"
+          fi
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
-            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
-          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
-            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
-            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
-          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
-            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq --no-install-recommends $pkgs >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq --no-install-recommends ${pkgs/libfuse2t64/libfuse2} >/dev/null 2>&1
           sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
           avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
           swap=$(( avail - 26 ))
-          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -gt "$SWAP_CAP" ]; then swap="$SWAP_CAP"; fi
           if [ "$swap" -lt 4 ]; then
             echo "::error::insufficient disk for swap (${avail}G free)"
             exit 1
@@ -653,21 +685,6 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Download toolchain
-        if: inputs.target != 'linux'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc
-      - name: Refresh toolchain artifact
-        if: inputs.target != 'linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc/
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
       - name: Decrypt bundle and prepare source
         shell: bash
         env:
@@ -677,17 +694,22 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
+          DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then DIAG_PFX="diag-fast"; fi
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s4 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-in
       - name: Build and save encrypted cache
         id: run
@@ -699,17 +721,21 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          CACHE_PFX="cache"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s4 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
+              -out "/mnt/work/cache-out/${CACHE_PFX}-${V_OS}-${V_ARCH}.enc"
           if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
             rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
           else
@@ -719,8 +745,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           if-no-files-found: ignore
           retention-days: 2
           compression-level: 0
@@ -728,8 +754,8 @@ jobs:
       - name: Upload stage cache
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
@@ -742,19 +768,28 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
           rm -rf /mnt/work/cache-out
+          OUT_PFX="outbin"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then OUT_PFX="outbin-fast"; DIAG_PFX="diag-fast"; fi
+          free_gb=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          echo "[hb] step=inpkg free_gb=${free_gb}"
+          if [ "${free_gb:-0}" -lt 14 ]; then
+            echo "[err] step=inpkg insufficient_free_gb=${free_gb}"
+            exit 1
+          fi
           python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
-            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
-            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --out "/mnt/work/outbin/${OUT_PFX}-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           echo "packaged=true" >> "$GITHUB_OUTPUT"
       - name: Upload packaged output
         if: steps.inpkg.outputs.packaged == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: 3
           compression-level: 0
           overwrite: true
@@ -768,7 +803,7 @@ jobs:
 
   s5:
     name: s5 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: s4
+    needs: [tc, s4]
     if: >-
       !cancelled() && needs.s4.result == 'success' && needs.s4.outputs.finished != 'true'
     runs-on: ubuntu-24.04
@@ -796,27 +831,31 @@ jobs:
           remove-cached-tools: "true"
           remove-swapfile: "true"
           verbose: "false"
-      - name: Setup /mnt and 10G swap
+      - name: Setup /mnt and swap
+        env:
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          SWAP_CAP: ${{ inputs.fast_link && 4 || 10 }}
         run: |
-          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
-          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
-          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get remove -y --purge '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' \
+            azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri >/dev/null 2>&1 || true
           sudo apt-get clean >/dev/null 2>&1 || true
           sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
             /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
             /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          pkgs="zstd fuse libfuse2t64 openssl curl zip"
+          if [ "$V_OS" = "linux" ] && [ "$V_ARCH" = "x86_64" ]; then
+            pkgs="$pkgs libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+              libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 libxext6 libxcb1 libdbus-1-3 libexpat1 \
+              libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libasound2t64 libatspi2.0-0t64 libglib2.0-0t64"
+          fi
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
-            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
-          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
-            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
-            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
-          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
-            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq --no-install-recommends $pkgs >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq --no-install-recommends ${pkgs/libfuse2t64/libfuse2} >/dev/null 2>&1
           sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
           avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
           swap=$(( avail - 26 ))
-          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -gt "$SWAP_CAP" ]; then swap="$SWAP_CAP"; fi
           if [ "$swap" -lt 4 ]; then
             echo "::error::insufficient disk for swap (${avail}G free)"
             exit 1
@@ -828,21 +867,6 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Download toolchain
-        if: inputs.target != 'linux'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc
-      - name: Refresh toolchain artifact
-        if: inputs.target != 'linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc/
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
       - name: Decrypt bundle and prepare source
         shell: bash
         env:
@@ -852,17 +876,22 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
+          DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then DIAG_PFX="diag-fast"; fi
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s5 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-in
       - name: Build and save encrypted cache
         id: run
@@ -874,17 +903,21 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          CACHE_PFX="cache"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s5 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
+              -out "/mnt/work/cache-out/${CACHE_PFX}-${V_OS}-${V_ARCH}.enc"
           if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
             rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
           else
@@ -894,8 +927,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           if-no-files-found: ignore
           retention-days: 2
           compression-level: 0
@@ -903,8 +936,8 @@ jobs:
       - name: Upload stage cache
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
@@ -917,19 +950,28 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
           rm -rf /mnt/work/cache-out
+          OUT_PFX="outbin"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then OUT_PFX="outbin-fast"; DIAG_PFX="diag-fast"; fi
+          free_gb=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          echo "[hb] step=inpkg free_gb=${free_gb}"
+          if [ "${free_gb:-0}" -lt 14 ]; then
+            echo "[err] step=inpkg insufficient_free_gb=${free_gb}"
+            exit 1
+          fi
           python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
-            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
-            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --out "/mnt/work/outbin/${OUT_PFX}-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           echo "packaged=true" >> "$GITHUB_OUTPUT"
       - name: Upload packaged output
         if: steps.inpkg.outputs.packaged == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: 3
           compression-level: 0
           overwrite: true
@@ -943,7 +985,7 @@ jobs:
 
   s6:
     name: s6 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: s5
+    needs: [tc, s5]
     if: >-
       !cancelled() && needs.s5.result == 'success' && needs.s5.outputs.finished != 'true'
     runs-on: ubuntu-24.04
@@ -971,27 +1013,31 @@ jobs:
           remove-cached-tools: "true"
           remove-swapfile: "true"
           verbose: "false"
-      - name: Setup /mnt and 10G swap
+      - name: Setup /mnt and swap
+        env:
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          SWAP_CAP: ${{ inputs.fast_link && 4 || 10 }}
         run: |
-          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
-          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
-          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get remove -y --purge '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' \
+            azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri >/dev/null 2>&1 || true
           sudo apt-get clean >/dev/null 2>&1 || true
           sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
             /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
             /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          pkgs="zstd fuse libfuse2t64 openssl curl zip"
+          if [ "$V_OS" = "linux" ] && [ "$V_ARCH" = "x86_64" ]; then
+            pkgs="$pkgs libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+              libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 libxext6 libxcb1 libdbus-1-3 libexpat1 \
+              libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libasound2t64 libatspi2.0-0t64 libglib2.0-0t64"
+          fi
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
-            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
-          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
-            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
-            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
-          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
-            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq --no-install-recommends $pkgs >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq --no-install-recommends ${pkgs/libfuse2t64/libfuse2} >/dev/null 2>&1
           sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
           avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
           swap=$(( avail - 26 ))
-          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -gt "$SWAP_CAP" ]; then swap="$SWAP_CAP"; fi
           if [ "$swap" -lt 4 ]; then
             echo "::error::insufficient disk for swap (${avail}G free)"
             exit 1
@@ -1003,21 +1049,6 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Download toolchain
-        if: inputs.target != 'linux'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc
-      - name: Refresh toolchain artifact
-        if: inputs.target != 'linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc/
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
       - name: Decrypt bundle and prepare source
         shell: bash
         env:
@@ -1027,17 +1058,22 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
+          DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then DIAG_PFX="diag-fast"; fi
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s6 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-in
       - name: Build and save encrypted cache
         id: run
@@ -1049,17 +1085,21 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          CACHE_PFX="cache"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s6 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
+              -out "/mnt/work/cache-out/${CACHE_PFX}-${V_OS}-${V_ARCH}.enc"
           if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
             rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
           else
@@ -1069,8 +1109,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           if-no-files-found: ignore
           retention-days: 2
           compression-level: 0
@@ -1078,8 +1118,8 @@ jobs:
       - name: Upload stage cache
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
@@ -1092,19 +1132,28 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
           rm -rf /mnt/work/cache-out
+          OUT_PFX="outbin"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then OUT_PFX="outbin-fast"; DIAG_PFX="diag-fast"; fi
+          free_gb=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          echo "[hb] step=inpkg free_gb=${free_gb}"
+          if [ "${free_gb:-0}" -lt 14 ]; then
+            echo "[err] step=inpkg insufficient_free_gb=${free_gb}"
+            exit 1
+          fi
           python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
-            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
-            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --out "/mnt/work/outbin/${OUT_PFX}-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           echo "packaged=true" >> "$GITHUB_OUTPUT"
       - name: Upload packaged output
         if: steps.inpkg.outputs.packaged == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: 3
           compression-level: 0
           overwrite: true
@@ -1118,7 +1167,7 @@ jobs:
 
   s7:
     name: s7 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: s6
+    needs: [tc, s6]
     if: >-
       !cancelled() && needs.s6.result == 'success' && needs.s6.outputs.finished != 'true'
     runs-on: ubuntu-24.04
@@ -1146,27 +1195,31 @@ jobs:
           remove-cached-tools: "true"
           remove-swapfile: "true"
           verbose: "false"
-      - name: Setup /mnt and 10G swap
+      - name: Setup /mnt and swap
+        env:
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          SWAP_CAP: ${{ inputs.fast_link && 4 || 10 }}
         run: |
-          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
-          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
-          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get remove -y --purge '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' \
+            azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri >/dev/null 2>&1 || true
           sudo apt-get clean >/dev/null 2>&1 || true
           sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
             /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
             /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          pkgs="zstd fuse libfuse2t64 openssl curl zip"
+          if [ "$V_OS" = "linux" ] && [ "$V_ARCH" = "x86_64" ]; then
+            pkgs="$pkgs libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+              libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 libxext6 libxcb1 libdbus-1-3 libexpat1 \
+              libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libasound2t64 libatspi2.0-0t64 libglib2.0-0t64"
+          fi
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
-            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
-          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
-            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
-            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
-          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
-            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq --no-install-recommends $pkgs >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq --no-install-recommends ${pkgs/libfuse2t64/libfuse2} >/dev/null 2>&1
           sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
           avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
           swap=$(( avail - 26 ))
-          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -gt "$SWAP_CAP" ]; then swap="$SWAP_CAP"; fi
           if [ "$swap" -lt 4 ]; then
             echo "::error::insufficient disk for swap (${avail}G free)"
             exit 1
@@ -1178,21 +1231,6 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Download toolchain
-        if: inputs.target != 'linux'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc
-      - name: Refresh toolchain artifact
-        if: inputs.target != 'linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc/
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
       - name: Decrypt bundle and prepare source
         shell: bash
         env:
@@ -1202,17 +1240,22 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
+          DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then DIAG_PFX="diag-fast"; fi
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s7 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-in
       - name: Build and save encrypted cache
         id: run
@@ -1224,17 +1267,21 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          CACHE_PFX="cache"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s7 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
+              -out "/mnt/work/cache-out/${CACHE_PFX}-${V_OS}-${V_ARCH}.enc"
           if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
             rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
           else
@@ -1244,8 +1291,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           if-no-files-found: ignore
           retention-days: 2
           compression-level: 0
@@ -1253,8 +1300,8 @@ jobs:
       - name: Upload stage cache
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
@@ -1267,19 +1314,28 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
           rm -rf /mnt/work/cache-out
+          OUT_PFX="outbin"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then OUT_PFX="outbin-fast"; DIAG_PFX="diag-fast"; fi
+          free_gb=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          echo "[hb] step=inpkg free_gb=${free_gb}"
+          if [ "${free_gb:-0}" -lt 14 ]; then
+            echo "[err] step=inpkg insufficient_free_gb=${free_gb}"
+            exit 1
+          fi
           python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
-            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
-            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --out "/mnt/work/outbin/${OUT_PFX}-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           echo "packaged=true" >> "$GITHUB_OUTPUT"
       - name: Upload packaged output
         if: steps.inpkg.outputs.packaged == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: 3
           compression-level: 0
           overwrite: true
@@ -1293,7 +1349,7 @@ jobs:
 
   s8:
     name: s8 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: s7
+    needs: [tc, s7]
     if: >-
       !cancelled() && needs.s7.result == 'success' && needs.s7.outputs.finished != 'true'
     runs-on: ubuntu-24.04
@@ -1321,27 +1377,31 @@ jobs:
           remove-cached-tools: "true"
           remove-swapfile: "true"
           verbose: "false"
-      - name: Setup /mnt and 10G swap
+      - name: Setup /mnt and swap
+        env:
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          SWAP_CAP: ${{ inputs.fast_link && 4 || 10 }}
         run: |
-          sudo apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' >/dev/null 2>&1 || true
-          sudo apt-get remove -y azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri --fix-missing >/dev/null 2>&1 || true
-          sudo apt-get autoremove -y >/dev/null 2>&1 || true
+          sudo apt-get remove -y --purge '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' \
+            azure-cli google-chrome-stable firefox mono-devel libgl1-mesa-dri >/dev/null 2>&1 || true
           sudo apt-get clean >/dev/null 2>&1 || true
           sudo rm -rf /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
             /usr/local/lib/node_modules /usr/lib/jvm /opt/microsoft /opt/google /opt/az \
             /usr/local/julia* /usr/share/miniconda /usr/local/aws-cli /usr/local/aws-sam-cli
+          pkgs="zstd fuse libfuse2t64 openssl curl zip"
+          if [ "$V_OS" = "linux" ] && [ "$V_ARCH" = "x86_64" ]; then
+            pkgs="$pkgs libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+              libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 libxext6 libxcb1 libdbus-1-3 libexpat1 \
+              libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libasound2t64 libatspi2.0-0t64 libglib2.0-0t64"
+          fi
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd fuse libfuse2t64 openssl curl zip >/dev/null 2>&1 \
-            || sudo apt-get install -y -qq zstd fuse libfuse2 openssl curl zip >/dev/null 2>&1
-          sudo apt-get install -y -qq libnss3 libnspr4 libdrm2 libxkbcommon0 libxcomposite1 \
-            libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libx11-6 \
-            libxext6 libxcb1 libdbus-1-3 libexpat1 >/dev/null 2>&1 || true
-          sudo apt-get install -y -qq libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
-            libasound2t64 libatspi2.0-0t64 libglib2.0-0t64 >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq --no-install-recommends $pkgs >/dev/null 2>&1 \
+            || sudo apt-get install -y -qq --no-install-recommends ${pkgs/libfuse2t64/libfuse2} >/dev/null 2>&1
           sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
           avail=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
           swap=$(( avail - 26 ))
-          if [ "$swap" -gt 10 ]; then swap=10; fi
+          if [ "$swap" -gt "$SWAP_CAP" ]; then swap="$SWAP_CAP"; fi
           if [ "$swap" -lt 4 ]; then
             echo "::error::insufficient disk for swap (${avail}G free)"
             exit 1
@@ -1353,21 +1413,6 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Download toolchain
-        if: inputs.target != 'linux'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc
-      - name: Refresh toolchain artifact
-        if: inputs.target != 'linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: tc-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/tc-enc/
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
       - name: Decrypt bundle and prepare source
         shell: bash
         env:
@@ -1377,17 +1422,22 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
+          DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then DIAG_PFX="diag-fast"; fi
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s8 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-in
       - name: Build and save encrypted cache
         id: run
@@ -1399,17 +1449,21 @@ jobs:
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          CACHE_PFX="cache"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s8 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
+            --fast-link "$V_FAST" \
             --work /mnt/work --log /mnt/work/build.log \
-            --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
           tar -C /mnt/work/build/chromium/src/out -cf - . \
             | zstd -1 -T0 \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-              -out "/mnt/work/cache-out/cache-${V_OS}-${V_ARCH}.enc"
+              -out "/mnt/work/cache-out/${CACHE_PFX}-${V_OS}-${V_ARCH}.enc"
           if grep -q '"finished": true' /mnt/work/.stage-state.json 2>/dev/null; then
             rm -rf /mnt/work/build/chromium/src/out/*/obj /mnt/work/build/chromium/src/out/*/gen /mnt/work/build/chromium/src/out/*/thinlto-cache
           else
@@ -1419,8 +1473,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           if-no-files-found: ignore
           retention-days: 2
           compression-level: 0
@@ -1428,8 +1482,8 @@ jobs:
       - name: Upload stage cache
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/cache-out/cache-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/cache-out/${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: ${{ steps.run.outputs.finished == 'true' && 30 || 1 }}
           compression-level: 0
           overwrite: true
@@ -1442,19 +1496,28 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
           rm -rf /mnt/work/cache-out
+          OUT_PFX="outbin"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then OUT_PFX="outbin-fast"; DIAG_PFX="diag-fast"; fi
+          free_gb=$(df --output=avail -BG /mnt/work | tail -1 | tr -dc 0-9)
+          echo "[hb] step=inpkg free_gb=${free_gb}"
+          if [ "${free_gb:-0}" -lt 14 ]; then
+            echo "[err] step=inpkg insufficient_free_gb=${free_gb}"
+            exit 1
+          fi
           python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
-            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
-            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --out "/mnt/work/outbin/${OUT_PFX}-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           echo "packaged=true" >> "$GITHUB_OUTPUT"
       - name: Upload packaged output
         if: steps.inpkg.outputs.packaged == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: 3
           compression-level: 0
           overwrite: true
@@ -1504,7 +1567,7 @@ jobs:
       - name: Setup /mnt and packaging tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd zip llvm openssl curl >/dev/null 2>&1
+          sudo apt-get install -y -qq --no-install-recommends zstd zip llvm openssl curl >/dev/null 2>&1
           sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
@@ -1526,7 +1589,7 @@ jobs:
       - name: Download finished cache
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: cache-${{ inputs.target }}-${{ inputs.arch }}
+          name: ${{ inputs.fast_link && 'cache-fast' || 'cache' }}-${{ inputs.target }}-${{ inputs.arch }}
           path: /mnt/work/cache-in
       - name: Restore, package, strip, sign, and encrypt
         shell: bash
@@ -1534,32 +1597,35 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           V_OS: ${{ inputs.target }}
           V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          CACHE_PFX="cache"; OUT_PFX="outbin"; DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; OUT_PFX="outbin-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           mkdir -p /mnt/work/build/chromium/src/out
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:VAULT_KEY \
-            -in "/mnt/work/cache-in/cache-${V_OS}-${V_ARCH}.enc" \
+            -in "/mnt/work/cache-in/${CACHE_PFX}-${V_OS}-${V_ARCH}.enc" \
             | zstd -dc -T0 \
             | tar -C /mnt/work/build/chromium/src/out -xf -
           rm -rf /mnt/work/cache-in
           python3 run.py pkg --target "$V_OS" --arch "$V_ARCH" --work /mnt/work \
-            --out "/mnt/work/outbin/outbin-${V_OS}-${V_ARCH}.enc" \
-            --log /mnt/work/build.log --diag "/mnt/work/diag-${V_OS}-${V_ARCH}.enc"
+            --out "/mnt/work/outbin/${OUT_PFX}-${V_OS}-${V_ARCH}.enc" \
+            --log /mnt/work/build.log --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/diag-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/${{ inputs.fast_link && 'diag-fast' || 'diag' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           if-no-files-found: ignore
           retention-days: 2
           compression-level: 0
           overwrite: true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: outbin-${{ inputs.target }}-${{ inputs.arch }}
-          path: /mnt/work/outbin/outbin-${{ inputs.target }}-${{ inputs.arch }}.enc
+          name: ${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}
+          path: /mnt/work/outbin/${{ inputs.fast_link && 'outbin-fast' || 'outbin' }}-${{ inputs.target }}-${{ inputs.arch }}.enc
           retention-days: 3
           compression-level: 0
           overwrite: true

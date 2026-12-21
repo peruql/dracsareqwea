@@ -252,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     p_tc.add_argument("--bundle", default="data/bundle.enc", type=Path)
     p_tc.add_argument("--target", required=True)
     p_tc.add_argument("--arch", required=True)
-    p_tc.add_argument("--out", required=True, type=Path)
+    p_tc.add_argument("--out", type=Path, default=None)
     p_tc.add_argument("--diag", required=True, type=Path)
 
     p_pr = sub.add_parser("prep")
@@ -260,6 +260,8 @@ def main(argv: list[str] | None = None) -> int:
     p_pr.add_argument("--target", required=True)
     p_pr.add_argument("--arch", required=True)
     p_pr.add_argument("--enable-licensing", required=True)
+    p_pr.add_argument("--fast-link", default="false")
+    p_pr.add_argument("--tc-key", default="")
     p_pr.add_argument("--work", default="/mnt/work", type=Path)
     p_pr.add_argument("--log", default="/mnt/work/build.log", type=Path)
     p_pr.add_argument("--diag", required=True, type=Path)
@@ -270,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     p_st.add_argument("--target", required=True)
     p_st.add_argument("--arch", required=True)
     p_st.add_argument("--enable-licensing", required=True)
+    p_st.add_argument("--fast-link", default="false")
     p_st.add_argument("--work", default="/mnt/work", type=Path)
     p_st.add_argument("--log", default="/mnt/work/build.log", type=Path)
     p_st.add_argument("--diag", required=True, type=Path)
@@ -313,29 +316,40 @@ def main(argv: list[str] | None = None) -> int:
         tmp_base = Path(os.environ.get("RUNNER_TEMP") or Path.cwd())
         repo_dir = tmp_base / f"vrepo-{os.getpid()}"
         log_path = tmp_base / f"tc-{os.getpid()}.log"
+        state_path = tmp_base / f"tc-state-{os.getpid()}.json"
         try:
             unpack_bundle(ns.bundle, repo_dir, key)
             entry = repo_dir / "_vault_runner.py"
-            return run_silent_with_heartbeat(
-                [
-                    sys.executable,
-                    str(entry),
-                    "tc",
-                    "--target",
-                    ns.target,
-                    "--arch",
-                    ns.arch,
-                    "--out",
-                    str(ns.out.resolve()),
-                ],
+            cmd_tc = [
+                sys.executable,
+                str(entry),
+                "tc",
+                "--target",
+                ns.target,
+                "--arch",
+                ns.arch,
+                "--state",
+                str(state_path),
+            ]
+            if ns.out is not None:
+                cmd_tc.extend(["--out", str(ns.out.resolve())])
+            rc = run_silent_with_heartbeat(
+                cmd_tc,
                 step="tc",
                 log_path=log_path,
                 diag_path=ns.diag,
                 key=key,
             )
+            if rc == 0 and state_path.is_file():
+                tc_data = json.loads(state_path.read_text(encoding="utf-8"))
+                tc_key = str(tc_data.get("tc_key", "")).strip()
+                if tc_key:
+                    _write_github_output("tc_key", tc_key)
+            return rc
         finally:
             shutil.rmtree(repo_dir, ignore_errors=True)
             log_path.unlink(missing_ok=True)
+            state_path.unlink(missing_ok=True)
 
     if ns.cmd == "prep":
         entry = ns.work / "repo" / "_vault_runner.py"
@@ -352,6 +366,10 @@ def main(argv: list[str] | None = None) -> int:
                 ns.arch,
                 "--enable-licensing",
                 ns.enable_licensing,
+                "--fast-link",
+                ns.fast_link,
+                "--tc-key",
+                ns.tc_key,
                 "--work",
                 str(ns.work),
             ],
@@ -380,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
                 ns.arch,
                 "--enable-licensing",
                 ns.enable_licensing,
+                "--fast-link",
+                ns.fast_link,
                 "--work",
                 str(ns.work),
             ],
