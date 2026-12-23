@@ -30,6 +30,11 @@ on:
         required: false
         default: false
         type: boolean
+      cold_build:
+        description: Skip source snapshot and warm cache restore
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -41,6 +46,7 @@ jobs:
     name: tc (${{ inputs.target }} ${{ inputs.arch }})
     if: inputs.target != 'linux'
     runs-on: ${{ inputs.target == 'windows' && 'windows-2025-vs2026' || 'macos-26' }}
+    continue-on-error: ${{ inputs.target == 'macos' }}
     permissions:
       contents: write
       actions: read
@@ -82,7 +88,7 @@ jobs:
     name: s1 (${{ inputs.target }} ${{ inputs.arch }})
     needs: tc
     if: >-
-      !cancelled() && (needs.tc.result == 'success' || needs.tc.result == 'skipped')
+      !cancelled() && (needs.tc.result == 'success' || needs.tc.result == 'skipped' || (inputs.target == 'macos' && needs.tc.result == 'cancelled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -154,6 +160,7 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
           TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
@@ -162,7 +169,7 @@ jobs:
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s1 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Build and save encrypted cache
@@ -176,13 +183,14 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
         run: |
           set -euo pipefail
           CACHE_PFX="cache"; DIAG_PFX="diag"
           if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s1 --first true \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
@@ -331,6 +339,7 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
           TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
@@ -339,7 +348,7 @@ jobs:
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s2 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
@@ -358,13 +367,14 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
         run: |
           set -euo pipefail
           CACHE_PFX="cache"; DIAG_PFX="diag"
           if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s2 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
@@ -513,6 +523,7 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
           TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
@@ -521,7 +532,7 @@ jobs:
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s3 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
@@ -540,13 +551,14 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
         run: |
           set -euo pipefail
           CACHE_PFX="cache"; DIAG_PFX="diag"
           if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s3 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
@@ -695,6 +707,7 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
           TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
@@ -703,7 +716,7 @@ jobs:
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s4 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
@@ -722,13 +735,14 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
         run: |
           set -euo pipefail
           CACHE_PFX="cache"; DIAG_PFX="diag"
           if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s4 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
@@ -877,6 +891,7 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
           TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
@@ -885,7 +900,7 @@ jobs:
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s5 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
@@ -904,13 +919,14 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
         run: |
           set -euo pipefail
           CACHE_PFX="cache"; DIAG_PFX="diag"
           if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s5 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
@@ -1059,6 +1075,7 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
           TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
@@ -1067,7 +1084,7 @@ jobs:
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s6 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
@@ -1086,13 +1103,14 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
         run: |
           set -euo pipefail
           CACHE_PFX="cache"; DIAG_PFX="diag"
           if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s6 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
@@ -1241,6 +1259,7 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
           TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
@@ -1249,7 +1268,7 @@ jobs:
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s7 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
@@ -1268,13 +1287,14 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
         run: |
           set -euo pipefail
           CACHE_PFX="cache"; DIAG_PFX="diag"
           if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s7 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out
@@ -1423,6 +1443,7 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
           TC_KEY: ${{ needs.tc.outputs.tc_key }}
         run: |
           set -euo pipefail
@@ -1431,7 +1452,7 @@ jobs:
           python3 run.py unpack --bundle data/bundle.enc --dest /mnt/work/repo
           python3 run.py prep --stage s8 \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" --tc-key "$TC_KEY" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" --tc-key "$TC_KEY" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
       - name: Download stage cache
@@ -1450,13 +1471,14 @@ jobs:
           V_ARCH: ${{ inputs.arch }}
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+          V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
         run: |
           set -euo pipefail
           CACHE_PFX="cache"; DIAG_PFX="diag"
           if [ "$V_FAST" = "true" ]; then CACHE_PFX="cache-fast"; DIAG_PFX="diag-fast"; fi
           python3 run.py stage --stage s8 --first false \
             --target "$V_OS" --arch "$V_ARCH" --enable-licensing "$V_LIC" \
-            --fast-link "$V_FAST" \
+            --fast-link "$V_FAST" --cold-build "$V_COLD" \
             --work /mnt/work --log /mnt/work/build.log \
             --diag "/mnt/work/${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
           mkdir -p /mnt/work/cache-out

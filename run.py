@@ -261,6 +261,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pr.add_argument("--arch", required=True)
     p_pr.add_argument("--enable-licensing", required=True)
     p_pr.add_argument("--fast-link", default="false")
+    p_pr.add_argument("--cold-build", default="false")
     p_pr.add_argument("--tc-key", default="")
     p_pr.add_argument("--work", default="/mnt/work", type=Path)
     p_pr.add_argument("--log", default="/mnt/work/build.log", type=Path)
@@ -273,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     p_st.add_argument("--arch", required=True)
     p_st.add_argument("--enable-licensing", required=True)
     p_st.add_argument("--fast-link", default="false")
+    p_st.add_argument("--cold-build", default="false")
     p_st.add_argument("--work", default="/mnt/work", type=Path)
     p_st.add_argument("--log", default="/mnt/work/build.log", type=Path)
     p_st.add_argument("--diag", required=True, type=Path)
@@ -368,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
                 ns.enable_licensing,
                 "--fast-link",
                 ns.fast_link,
+                "--cold-build",
+                ns.cold_build,
                 "--tc-key",
                 ns.tc_key,
                 "--work",
@@ -400,6 +404,8 @@ def main(argv: list[str] | None = None) -> int:
                 ns.enable_licensing,
                 "--fast-link",
                 ns.fast_link,
+                "--cold-build",
+                ns.cold_build,
                 "--work",
                 str(ns.work),
             ],
