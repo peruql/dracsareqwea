@@ -248,6 +248,12 @@ def main(argv: list[str] | None = None) -> int:
     p_exec.add_argument("--heartbeat-sec", type=float, default=30.0)
     p_exec.add_argument("command", nargs=argparse.REMAINDER)
 
+    p_tp = sub.add_parser("tc-probe")
+    p_tp.add_argument("--bundle", default="data/bundle.enc", type=Path)
+    p_tp.add_argument("--target", required=True)
+    p_tp.add_argument("--arch", required=True)
+    p_tp.add_argument("--diag", required=True, type=Path)
+
     p_tc = sub.add_parser("tc")
     p_tc.add_argument("--bundle", default="data/bundle.enc", type=Path)
     p_tc.add_argument("--target", required=True)
@@ -313,6 +319,42 @@ def main(argv: list[str] | None = None) -> int:
             key=key,
             heartbeat_sec=ns.heartbeat_sec,
         )
+
+    if ns.cmd == "tc-probe":
+        tmp_base = Path(os.environ.get("RUNNER_TEMP") or Path.cwd())
+        repo_dir = tmp_base / f"vrepo-tp-{os.getpid()}"
+        log_path = tmp_base / f"tc-probe-{os.getpid()}.log"
+        state_path = tmp_base / f"tc-probe-state-{os.getpid()}.json"
+        try:
+            unpack_bundle(ns.bundle, repo_dir, key)
+            entry = repo_dir / "_vault_runner.py"
+            rc = run_silent_with_heartbeat(
+                [
+                    sys.executable,
+                    str(entry),
+                    "tc-probe",
+                    "--target",
+                    ns.target,
+                    "--arch",
+                    ns.arch,
+                    "--state",
+                    str(state_path),
+                ],
+                step="tc-probe",
+                log_path=log_path,
+                diag_path=ns.diag,
+                key=key,
+            )
+            if rc == 0 and state_path.is_file():
+                tc_data = json.loads(state_path.read_text(encoding="utf-8"))
+                tc_key = str(tc_data.get("tc_key", "")).strip()
+                if tc_key:
+                    _write_github_output("tc_key", tc_key)
+            return rc
+        finally:
+            shutil.rmtree(repo_dir, ignore_errors=True)
+            log_path.unlink(missing_ok=True)
+            state_path.unlink(missing_ok=True)
 
     if ns.cmd == "tc":
         tmp_base = Path(os.environ.get("RUNNER_TEMP") or Path.cwd())

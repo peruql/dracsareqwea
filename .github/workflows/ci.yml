@@ -42,9 +42,44 @@ env:
   PYTHON_VERSION: "3.12"
 
 jobs:
+  tc_probe:
+    name: tc-probe (${{ inputs.target }} ${{ inputs.arch }})
+    if: inputs.target == 'macos'
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      tc_key: ${{ steps.probe.outputs.tc_key }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Probe cached toolchain
+        id: probe
+        shell: bash
+        env:
+          VAULT_KEY: ${{ secrets.VAULT_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          V_OS: ${{ inputs.target }}
+          V_ARCH: ${{ inputs.arch }}
+          V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
+        run: |
+          DIAG_PFX="diag"
+          if [ "$V_FAST" = "true" ]; then DIAG_PFX="diag-fast"; fi
+          python3 run.py tc-probe --bundle data/bundle.enc --target "$V_OS" --arch "$V_ARCH" \
+            --diag "${DIAG_PFX}-${V_OS}-${V_ARCH}.enc"
+
   tc:
     name: tc (${{ inputs.target }} ${{ inputs.arch }})
-    if: inputs.target != 'linux'
+    needs: tc_probe
+    if: >-
+      always() && needs.tc_probe.result != 'cancelled' &&
+      (inputs.target == 'windows' || (inputs.target == 'macos' && needs.tc_probe.outputs.tc_key == ''))
     runs-on: ${{ inputs.target == 'windows' && 'windows-2025-vs2026' || 'macos-26' }}
     continue-on-error: ${{ inputs.target == 'macos' }}
     permissions:
@@ -86,9 +121,9 @@ jobs:
 
   s1:
     name: s1 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: tc
+    needs: [tc_probe, tc]
     if: >-
-      !cancelled() && (needs.tc.result == 'success' || needs.tc.result == 'skipped' || (inputs.target == 'macos' && needs.tc.result == 'cancelled'))
+      always() && needs.tc_probe.result != 'cancelled' && (needs.tc.result == 'success' || needs.tc.result == 'skipped' || (inputs.target == 'macos' && needs.tc.result == 'cancelled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -161,7 +196,7 @@ jobs:
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
           V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
-          TC_KEY: ${{ needs.tc.outputs.tc_key }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key || needs.tc_probe.outputs.tc_key }}
         run: |
           set -euo pipefail
           DIAG_PFX="diag"
@@ -265,9 +300,9 @@ jobs:
 
   s2:
     name: s2 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: [tc, s1]
+    needs: [tc_probe, tc, s1]
     if: >-
-      !cancelled() && needs.s1.result == 'success' && needs.s1.outputs.finished != 'true'
+      always() && needs.s1.result == 'success' && needs.s1.outputs.finished != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -340,7 +375,7 @@ jobs:
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
           V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
-          TC_KEY: ${{ needs.tc.outputs.tc_key }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key || needs.tc_probe.outputs.tc_key }}
         run: |
           set -euo pipefail
           DIAG_PFX="diag"
@@ -449,9 +484,9 @@ jobs:
 
   s3:
     name: s3 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: [tc, s2]
+    needs: [tc_probe, tc, s2]
     if: >-
-      !cancelled() && needs.s2.result == 'success' && needs.s2.outputs.finished != 'true'
+      always() && needs.s2.result == 'success' && needs.s2.outputs.finished != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -524,7 +559,7 @@ jobs:
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
           V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
-          TC_KEY: ${{ needs.tc.outputs.tc_key }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key || needs.tc_probe.outputs.tc_key }}
         run: |
           set -euo pipefail
           DIAG_PFX="diag"
@@ -633,9 +668,9 @@ jobs:
 
   s4:
     name: s4 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: [tc, s3]
+    needs: [tc_probe, tc, s3]
     if: >-
-      !cancelled() && needs.s3.result == 'success' && needs.s3.outputs.finished != 'true'
+      always() && needs.s3.result == 'success' && needs.s3.outputs.finished != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -708,7 +743,7 @@ jobs:
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
           V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
-          TC_KEY: ${{ needs.tc.outputs.tc_key }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key || needs.tc_probe.outputs.tc_key }}
         run: |
           set -euo pipefail
           DIAG_PFX="diag"
@@ -817,9 +852,9 @@ jobs:
 
   s5:
     name: s5 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: [tc, s4]
+    needs: [tc_probe, tc, s4]
     if: >-
-      !cancelled() && needs.s4.result == 'success' && needs.s4.outputs.finished != 'true'
+      always() && needs.s4.result == 'success' && needs.s4.outputs.finished != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -892,7 +927,7 @@ jobs:
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
           V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
-          TC_KEY: ${{ needs.tc.outputs.tc_key }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key || needs.tc_probe.outputs.tc_key }}
         run: |
           set -euo pipefail
           DIAG_PFX="diag"
@@ -1001,9 +1036,9 @@ jobs:
 
   s6:
     name: s6 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: [tc, s5]
+    needs: [tc_probe, tc, s5]
     if: >-
-      !cancelled() && needs.s5.result == 'success' && needs.s5.outputs.finished != 'true'
+      always() && needs.s5.result == 'success' && needs.s5.outputs.finished != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -1076,7 +1111,7 @@ jobs:
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
           V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
-          TC_KEY: ${{ needs.tc.outputs.tc_key }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key || needs.tc_probe.outputs.tc_key }}
         run: |
           set -euo pipefail
           DIAG_PFX="diag"
@@ -1185,9 +1220,9 @@ jobs:
 
   s7:
     name: s7 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: [tc, s6]
+    needs: [tc_probe, tc, s6]
     if: >-
-      !cancelled() && needs.s6.result == 'success' && needs.s6.outputs.finished != 'true'
+      always() && needs.s6.result == 'success' && needs.s6.outputs.finished != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -1260,7 +1295,7 @@ jobs:
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
           V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
-          TC_KEY: ${{ needs.tc.outputs.tc_key }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key || needs.tc_probe.outputs.tc_key }}
         run: |
           set -euo pipefail
           DIAG_PFX="diag"
@@ -1369,9 +1404,9 @@ jobs:
 
   s8:
     name: s8 (${{ inputs.target }} ${{ inputs.arch }})
-    needs: [tc, s7]
+    needs: [tc_probe, tc, s7]
     if: >-
-      !cancelled() && needs.s7.result == 'success' && needs.s7.outputs.finished != 'true'
+      always() && needs.s7.result == 'success' && needs.s7.outputs.finished != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -1444,7 +1479,7 @@ jobs:
           V_LIC: ${{ inputs.enable_licensing && 'true' || 'false' }}
           V_FAST: ${{ inputs.fast_link && 'true' || 'false' }}
           V_COLD: ${{ inputs.cold_build && 'true' || 'false' }}
-          TC_KEY: ${{ needs.tc.outputs.tc_key }}
+          TC_KEY: ${{ needs.tc.outputs.tc_key || needs.tc_probe.outputs.tc_key }}
         run: |
           set -euo pipefail
           DIAG_PFX="diag"
@@ -1555,7 +1590,7 @@ jobs:
     name: pkg (${{ inputs.target }} ${{ inputs.arch }})
     needs: [s1, s2, s3, s4, s5, s6, s7, s8]
     if: >-
-      !cancelled() &&
+      always() &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled') &&
       !(needs.s1.outputs.packaged == 'true' || needs.s2.outputs.packaged == 'true' || needs.s3.outputs.packaged == 'true' || needs.s4.outputs.packaged == 'true' || needs.s5.outputs.packaged == 'true' || needs.s6.outputs.packaged == 'true' || needs.s7.outputs.packaged == 'true' || needs.s8.outputs.packaged == 'true') &&
