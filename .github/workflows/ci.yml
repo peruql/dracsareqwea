@@ -196,9 +196,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -224,9 +224,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -385,9 +385,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -418,9 +418,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -579,9 +579,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -612,9 +612,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -773,9 +773,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -806,9 +806,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -967,9 +967,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -1000,9 +1000,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -1161,9 +1161,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -1194,9 +1194,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -1355,9 +1355,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -1388,9 +1388,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -1549,9 +1549,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
@@ -1582,9 +1582,9 @@ jobs:
           VAULT_KEY: ${{ secrets.VAULT_KEY }}
           LIC_PUB: ${{ secrets.LIC_PUB }}
           LIC_BACKUP_PUB: ${{ secrets.LIC_BACKUP_PUB }}
-          LIC_TLS_HOST: ${{ secrets.LIC_TLS_HOST }}
-          LIC_TLS_PRIMARY_SPKI: ${{ secrets.LIC_TLS_PRIMARY_SPKI }}
-          LIC_TLS_BACKUP_SPKI: ${{ secrets.LIC_TLS_BACKUP_SPKI }}
+          LIC_TLS_HOST: qa.invalid
+          LIC_TLS_PRIMARY_SPKI: 487d8e66e001be5c484a5b1bf46eac97ccb069cfaaea65500e60d46c7cbc724b
+          LIC_TLS_BACKUP_SPKI: 4750f95487d35402176417d313cfe92b7db96bad01902b1115f739ab54b2626c
           LIC_TEST_LOOPBACK: ${{ inputs.license_test_loopback && '1' || '0' }}
           GITHUB_TOKEN: ${{ github.token }}
           V_OS: ${{ inputs.target }}
