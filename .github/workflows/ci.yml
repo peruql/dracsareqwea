@@ -1,0 +1,108 @@
+name: CI
+'on':
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target platform
+        required: true
+        default: linux
+        type: choice
+        options:
+        - linux
+        - windows
+        - macos
+      arch:
+        description: Target architecture
+        required: true
+        default: x86_64
+        type: choice
+        options:
+        - x86_64
+        - arm64
+      enable_licensing:
+        description: Enable lease verification
+        required: false
+        default: true
+        type: boolean
+      fast_link:
+        description: Disable LTO for faster links
+        required: false
+        default: false
+        type: boolean
+      license_public_https:
+        description: Use the official service with standard HTTPS verification
+        required: false
+        default: false
+        type: boolean
+      license_test_loopback:
+        description: Allow isolated loopback license fixtures in QA builds
+        required: false
+        default: false
+        type: boolean
+      cold_build:
+        description: Skip source snapshot and warm cache restore
+        required: false
+        default: false
+        type: boolean
+permissions: {}
+env:
+  PYTHON_VERSION: '3.12'
+jobs:
+  verify:
+    name: install (${{ inputs.arch }})
+    runs-on: ${{ inputs.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    permissions:
+      contents: read
+    timeout-minutes: 26
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+      with:
+        dotnet-version: 8.0.x
+    - name: Install dependencies
+      shell: bash
+      env:
+        V_ARCH: ${{ inputs.arch }}
+        VAULT_KEY: ${{ secrets.VAULT_KEY }}
+      run: 'set -euo pipefail
+
+        export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+
+        python3 run.py unpack --bundle data/bundle.enc --dest "$RUNNER_TEMP/repo"
+
+        cd "$RUNNER_TEMP/repo"
+
+        python3 "$GITHUB_WORKSPACE/run.py" exec-silent --log "$RUNNER_TEMP/log" --diag "$RUNNER_TEMP/diag.enc" -- env -u VAULT_KEY bash ci/setup.sh
+
+        '
+    - name: Verify automatic installation and startup
+      shell: bash
+      env:
+        V_ARCH: ${{ inputs.arch }}
+        VAULT_KEY: ${{ secrets.VAULT_KEY }}
+        QA_TRIAL: ${{ inputs.arch == 'arm64' && secrets.MAC_CHECK_ARM_1229 || secrets.MAC_CHECK_INTEL_1229 }}
+      run: 'set -euo pipefail
+
+        export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+
+        cd "$RUNNER_TEMP/repo"
+
+        python3 "$GITHUB_WORKSPACE/run.py" exec-silent --log "$RUNNER_TEMP/log" --diag "$RUNNER_TEMP/diag.enc" -- env -u VAULT_KEY bash ci/online.sh
+
+        '
+    - name: Upload diagnostics
+      if: failure()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: diag-${{ inputs.target }}-${{ inputs.arch }}
+        path: ${{ runner.temp }}/diag.enc
+        if-no-files-found: ignore
+        retention-days: 2
+        compression-level: 0
+        overwrite: true
+    if: inputs.target == 'macos'
